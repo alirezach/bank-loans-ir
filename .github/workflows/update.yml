@@ -1,0 +1,47 @@
+# Refresh the archive: fetch new bank files, rebuild, commit the manifest and the USD series.
+# Not run yet. Start it by hand first (Actions > update > Run workflow) and check that cbi.ir
+# answers GitHub's runners. When a manual run passes, uncomment the schedule to run it weekly.
+name: update
+on:
+  # schedule:
+  #   - cron: "17 3 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e ".[dev]"
+      - run: python tests/run.py
+      # Raw files are not in git; keep them between runs so only new files are downloaded.
+      - uses: actions/cache@v4
+        with:
+          path: data/raw
+          key: raw-${{ github.run_id }}
+          restore-keys: raw-
+      - run: kalan fx-update
+      - run: kalan crawl --dataset large_current
+      - run: kalan build --no-db
+        env:
+          KALAN_SALT: ${{ secrets.KALAN_SALT }}
+      - name: Commit the manifest and the USD series
+        run: |
+          git config user.name "kalan-bot"
+          git config user.email "kalan-bot@users.noreply.github.com"
+          git add data/manifest data/fx
+          git diff --cached --quiet || git commit -m "data: refresh $(date -u +%F)"
+          git push
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kalan-out
+          path: |
+            data/out/*.csv
+            data/out/*.json
+            data/out/*.xlsx
+            data/out/*.parquet
