@@ -13,9 +13,9 @@ import openpyxl
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path[:0] = [HERE, os.path.join(HERE, "..", "src")]
-from kalan.parse import HEADER_SEARCH_ROWS, _find_header  # noqa: E402
-from kalan.readers import iter_sheets  # noqa: E402
-from kalan.textnorm import clean_text, to_ascii_digits  # noqa: E402
+from bank_loans_ir.parse import HEADER_SEARCH_ROWS, _find_header  # noqa: E402
+from bank_loans_ir.readers import iter_sheets  # noqa: E402
+from bank_loans_ir.textnorm import clean_text, to_ascii_digits  # noqa: E402
 from snapshot import snapshot  # noqa: E402
 
 SOURCES = {"sina_1405-06_excerpt.xlsx": "data/raw/large_current/1405-06/lc__1405-06__36428*",

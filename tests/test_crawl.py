@@ -2,7 +2,7 @@ import csv
 import os
 import tempfile
 
-from kalan import crawl as c
+from bank_loans_ir import crawl as c
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 MONTHS = {"خرداد": "03", "شهریور": "06", "آذر": "09", "اسفند": "12"}

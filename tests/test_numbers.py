@@ -1,4 +1,4 @@
-from kalan import numbers as n
+from bank_loans_ir import numbers as n
 
 
 def test_large_amounts_stay_exact():

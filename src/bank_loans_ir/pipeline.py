@@ -1,4 +1,4 @@
-"""Run every stage in order and write every output. `kalan build` calls this."""
+"""Run every stage in order and write every output. `bank-loans-ir build` calls this."""
 from __future__ import annotations
 
 import glob
@@ -56,7 +56,7 @@ def build(root: str = ".", db: bool = True, log=print) -> dict:
     banks = Banks(os.path.join(root, "config", "banks.csv"))
     manifests = sorted(glob.glob(os.path.join(root, "data", "manifest", "*.csv")))
     if not manifests:
-        raise SystemExit("no manifest under data/manifest; run `kalan crawl` first")
+        raise SystemExit("no manifest under data/manifest; run `bank-loans-ir crawl` first")
 
     bundle = ingest(manifests, banks, cache_dir=os.path.join(root, "data", "cache", "parsed"),
                     log=lambda *_: None, root=root)
@@ -122,7 +122,7 @@ def build(root: str = ".", db: bool = True, log=print) -> dict:
         json.dump(summary, fh, ensure_ascii=False, indent=1)
 
     if db:
-        db_path = os.path.join(out_dir, "kalan.sqlite")
+        db_path = os.path.join(out_dir, "bank-loans-ir.sqlite")
         bank_table = pd.DataFrame(list(banks.rows.values()))
         write_db(db_path, dict(files=files, sheets=bundle["sheets"], exposures=exp, group_totals=sums,
                                entities=entities, name_map=name_map, control_totals=checks, issues=issues,

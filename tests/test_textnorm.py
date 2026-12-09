@@ -1,4 +1,4 @@
-from kalan import textnorm as t
+from bank_loans_ir import textnorm as t
 
 
 def test_arabic_letters_and_stray_spaces_are_unified():

@@ -1,8 +1,8 @@
 """What the parser makes of one workbook, boiled down to numbers a test can pin."""
 from collections import Counter
 
-from kalan import schema
-from kalan.parse import parse_workbook
+from bank_loans_ir import schema
+from bank_loans_ir.parse import parse_workbook
 
 
 def _col(rows, columns, name):

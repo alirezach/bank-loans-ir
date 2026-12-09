@@ -1,6 +1,6 @@
 from datetime import date
 
-from kalan import jalali as j
+from bank_loans_ir import jalali as j
 
 
 def test_to_gregorian():

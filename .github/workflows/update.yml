@@ -25,21 +25,21 @@ jobs:
           path: data/raw
           key: raw-${{ github.run_id }}
           restore-keys: raw-
-      - run: kalan fx-update
-      - run: kalan crawl --dataset large_current
-      - run: kalan build --no-db
+      - run: bank-loans-ir fx-update
+      - run: bank-loans-ir crawl --dataset large_current
+      - run: bank-loans-ir build --no-db
         env:
-          KALAN_SALT: ${{ secrets.KALAN_SALT }}
+          BANK_LOANS_IR_SALT: ${{ secrets.BANK_LOANS_IR_SALT }}
       - name: Commit the manifest and the USD series
         run: |
-          git config user.name "kalan-bot"
-          git config user.email "kalan-bot@users.noreply.github.com"
+          git config user.name "bank-loans-ir-bot"
+          git config user.email "bank-loans-ir-bot@users.noreply.github.com"
           git add data/manifest data/fx
           git diff --cached --quiet || git commit -m "data: refresh $(date -u +%F)"
           git push
       - uses: actions/upload-artifact@v4
         with:
-          name: kalan-out
+          name: bank-loans-ir-out
           path: |
             data/out/*.csv
             data/out/*.json

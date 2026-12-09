@@ -9,9 +9,9 @@ import tempfile
 
 import openpyxl
 
-from kalan import board, entities
-from kalan.pipeline import build
-from kalan.textnorm import clean_text
+from bank_loans_ir import board, entities
+from bank_loans_ir.pipeline import build
+from bank_loans_ir.textnorm import clean_text
 from snapshot import snapshot
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -54,7 +54,7 @@ def test_whole_pipeline_on_the_excerpts():
         _root(tmp)
         res = build(tmp, db=True, log=lambda *_: None)
         out = os.path.join(tmp, "data", "out")
-        db = os.path.join(out, "kalan.sqlite")
+        db = os.path.join(out, "bank-loans-ir.sqlite")
         assert res["summary"]["rows"] == EXPECTED[NEW]["detail_rows"] + EXPECTED[OLD]["detail_rows"]
         con = sqlite3.connect(db)
         try:

@@ -1,4 +1,4 @@
-from kalan import ids
+from bank_loans_ir import ids
 
 VALID_LEGAL = ["10101862318", "10103500247", "10101335408", "14004678946", "10260289464"]
 

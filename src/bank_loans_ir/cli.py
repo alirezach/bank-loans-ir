@@ -1,4 +1,4 @@
-"""Command line: kalan crawl | build | status | apply-review | board-template | board-import | fx-update."""
+"""Command line: bank-loans-ir crawl | build | status | apply-review | board-template | board-import | fx-update."""
 from __future__ import annotations
 
 import argparse
@@ -13,10 +13,10 @@ import sys
 def _salt_from_env(root: str) -> None:
     """On CI the pseudonym key comes from a secret, so natural persons keep the same pseudonym between runs."""
     path = os.path.join(root, "config", "manual", ".salt")
-    if os.environ.get("KALAN_SALT") and not os.path.exists(path):
+    if os.environ.get("BANK_LOANS_IR_SALT") and not os.path.exists(path):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
-            fh.write(os.environ["KALAN_SALT"].strip())
+            fh.write(os.environ["BANK_LOANS_IR_SALT"].strip())
 
 
 def cmd_crawl(a) -> int:
@@ -60,7 +60,7 @@ def cmd_status(a) -> int:
 def cmd_apply_review(a) -> int:
     from .entities import apply_review
     n = apply_review(a.form, os.path.join(a.root, "config", "manual", "overrides.csv"))
-    print(f"{n} decisions written to config/manual/overrides.csv; run `kalan build` to apply them")
+    print(f"{n} decisions written to config/manual/overrides.csv; run `bank-loans-ir build` to apply them")
     return 0
 
 
@@ -78,7 +78,7 @@ def cmd_board_import(a) -> int:
     except BoardError as exc:
         print("rejected:", exc, file=sys.stderr)
         return 2
-    print(f"{a.table}: {added} added, {replaced} replaced; run `kalan build` to load them")
+    print(f"{a.table}: {added} added, {replaced} replaced; run `bank-loans-ir build` to load them")
     return 0
 
 
@@ -90,7 +90,7 @@ def cmd_fx_update(a) -> int:
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="kalan", description="Archive and clean the Central Bank of Iran's large-exposure disclosures.")
+    p = argparse.ArgumentParser(prog="bank-loans-ir", description="Archive and clean the Central Bank of Iran's large-exposure disclosures.")
     p.add_argument("--root", default=".", help="repository root (default: current directory)")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("crawl", help="read the lists on cbi.ir and download new files")
