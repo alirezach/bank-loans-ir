@@ -45,16 +45,31 @@ def cmd_build(a) -> int:
 
 
 def cmd_status(a) -> int:
+    from .banks import Banks
+    banks_path = os.path.join(a.root, "config", "banks.csv")
+    banks = Banks(banks_path) if os.path.exists(banks_path) else None
     for path in sorted(glob.glob(os.path.join(a.root, "data", "manifest", "*.csv"))):
         with open(path, encoding="utf-8-sig") as fh:
             rows = list(csv.DictReader(fh))
         print(os.path.basename(path))
         by = collections.defaultdict(collections.Counter)
         for r in rows:
-            by[r["period"]][r.get("state") or "?"] += 1
+            c = by[r["period"]]
+            c["listed"] += 1
+            if (r.get("state") or "") == "no_file":
+                c["no_file"] += 1
+            elif r.get("local_path") and os.path.exists(os.path.join(a.root, r["local_path"])):
+                c["here"] += 1
+            else:
+                c["to_fetch"] += 1   # pending, or fetched on another machine
+        by["all    "] = sum(by.values(), collections.Counter())
         for period in sorted(by):
             c = by[period]
-            print(f"  {period}  fetched {c['fetched']:>3}  pending {c['pending']:>3}  no_file {c['no_file']:>2}")
+            print(f"  {period}  listed {c['listed']:>3}  on this machine {c['here']:>3}  "
+                  f"to fetch {c['to_fetch']:>3}  no_file {c['no_file']:>2}")
+        unknown = sorted({r["label"] for r in rows if banks.match(r["label"]) is None}) if banks else []
+        if unknown:
+            print("  labels that match no bank, add them to config/banks.csv: " + " | ".join(unknown))
     summary = os.path.join(a.root, "data", "out", "summary.json")
     if os.path.exists(summary):
         with open(summary, encoding="utf-8") as fh:
