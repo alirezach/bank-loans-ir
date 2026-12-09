@@ -33,6 +33,8 @@ from .textnorm import clean_text, name_key, name_keys, strip_legal_forms, tight_
 FUZZY_ACCEPT = 0.92     # suggestion shown as a provisional match
 FUZZY_SHOW = 0.75       # weaker candidates are only listed in the review form
 FUZZY_MARGIN = 0.04
+FUZZY_MIN_DICE = 0.55   # share of trigrams two names need in common before their spelling is compared
+FUZZY_SHORTLIST = 400   # safety valve for very generic names; real names stay far below it
 DOMINANT_SHARE = 0.8
 EXACT = {"given", "manual", "file", "same_as_group", "bank", "global",
          "file_reordered", "bank_reordered", "global_reordered", "group_head"}
@@ -74,11 +76,13 @@ class NameIndex:
             return self.reordered[sk].most_common(), "reordered"
         return [], ""
 
-    def fuzzy(self, name, limit: int = 3) -> list[tuple[str, float, str]]:
-        """[(nid, score, matched key)] by spelling closeness, best first."""
-        q = name_key(name)
-        if len(q) < 5:
-            return []
+    def _shortlist(self, q: str) -> list[tuple[float, str]]:
+        """Indexed names that share enough trigrams with q: [(dice, key)], closest first.
+
+        Every name above the threshold is kept, and ties are broken by the name itself,
+        never by the order sets happen to iterate in. Two builds of the same files
+        therefore compare the same candidates and reach the same answer.
+        """
         if self._tri is None:
             self._tri = defaultdict(set)
             for key in self.exact:
@@ -89,11 +93,21 @@ class NameIndex:
         for t in qt:
             for key in self._tri.get(t, ()):
                 overlap[key] += 1
-        scored = []
-        for key, ov in overlap.most_common(40):
+        close = []
+        for key, ov in overlap.items():
             dice = 2 * ov / (len(qt) + max(len(key) - 2, 1))
-            if dice < 0.55:
-                continue
+            if dice >= FUZZY_MIN_DICE:
+                close.append((dice, key))
+        close.sort(key=lambda c: (-c[0], c[1]))
+        return close[:FUZZY_SHORTLIST]
+
+    def fuzzy(self, name, limit: int = 3) -> list[tuple[str, float, str]]:
+        """[(nid, score, matched key)] by spelling closeness, best first."""
+        q = name_key(name)
+        if len(q) < 5:
+            return []
+        scored = []
+        for dice, key in self._shortlist(q):
             ratio = SequenceMatcher(None, q, key, autojunk=False).ratio()
             scored.append((min(dice, ratio) * 0.3 + max(dice, ratio) * 0.7, key))
         scored.sort(reverse=True)
