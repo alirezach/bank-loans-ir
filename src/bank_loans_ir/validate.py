@@ -35,6 +35,59 @@ def control_totals(exp: pd.DataFrame, sums: pd.DataFrame) -> pd.DataFrame:
     return j
 
 
+SHIFT_RULES = {
+    # rule: (threshold, how the share is measured)
+    "numeric_currency": 0.20,
+    "type_code_over_99": 0.05,
+    "unreadable_contract_date": 0.05,
+    "rate_zero": 0.90,
+    "rate_over_100": 0.02,
+    "total_twice_other": 0.05,
+}
+
+
+def column_shift_checks(exp: pd.DataFrame) -> list[dict]:
+    """Warn when a sheet's values look like they sit one column off. Nothing is repaired or dropped."""
+    out: list[dict] = []
+    for (fid, kind), part in exp.groupby(["file_id", "kind"]):
+        def share(mask, base):
+            n = int(base.sum())
+            return (int(mask.sum()) / n) if n else 0.0, int(mask.sum())
+
+        def add(rule, ratio_hits, detail):
+            ratio, hits = ratio_hits
+            if hits and ratio > SHIFT_RULES[rule.removeprefix("column_shift_suspect_")]:
+                out.append(_issue(fid, rule, "warn", detail, kind, hits))
+
+        if "currency" in part:
+            cur = part["currency"].dropna().astype(str).str.strip()
+            is_num = pd.to_numeric(cur, errors="coerce").notna()
+            add("column_shift_suspect_numeric_currency", share(is_num, pd.Series(True, index=cur.index)),
+                "ارز عددی است: " + ", ".join(cur[is_num].head(3)))
+        if "type_raw" in part:
+            t = pd.to_numeric(part["type_raw"], errors="coerce")
+            big = t > 99
+            add("column_shift_suspect_type_code_over_99", share(big, t.notna()),
+                "کد نوع بزرگ‌تر از ۹۹: " + ", ".join(str(int(v)) for v in t[big].dropna().drop_duplicates().head(3)))
+        if "contract_date_raw" in part and "contract_jdate" in part:
+            has_raw = part["contract_date_raw"].notna() & part["contract_date_raw"].astype(str).str.strip().ne("")
+            bad = has_raw & part["contract_jdate"].isna()
+            add("column_shift_suspect_unreadable_contract_date", share(bad, has_raw),
+                "تاریخ قرارداد خوانده نشد: " + ", ".join(part.loc[bad, "contract_date_raw"].astype(str).head(3)))
+        if kind == schema.FAC and "rate_pct" in part:
+            r = part["rate_pct"]
+            known = r.notna()
+            add("column_shift_suspect_rate_zero", share(r.eq(0), known), "نرخ صفر در بیشتر ردیف‌ها")
+            add("column_shift_suspect_rate_over_100", share(r > 100, known), "نرخ بیش از ۱۰۰: " + ", ".join(
+                str(v) for v in r[r > 100].dropna().drop_duplicates().head(3)))
+        if "col_total" in part and "col_other" in part:
+            other = part["col_other"]
+            has = other.notna() & (other > 0) & part["col_total"].notna()
+            twice = has & ((part["col_total"] - 2 * other).abs() <= 20)
+            add("column_shift_suspect_total_twice_other", share(twice, has), "جمع وثایق دو برابر «سایر» است")
+    return out
+
+
 def validate(exp: pd.DataFrame, sums: pd.DataFrame, files: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
     issues: list[dict] = []
     checks = control_totals(exp, sums)
@@ -85,6 +138,7 @@ def validate(exp: pd.DataFrame, sums: pd.DataFrame, files: pd.DataFrame) -> tupl
             if dup:
                 issues.append(_issue(fid, "repeated_samat_code", "info",
                                      ", ".join(codes[codes.duplicated()].head(3)), kind, dup))
+    issues.extend(column_shift_checks(exp))
     return checks, issues
 
 
