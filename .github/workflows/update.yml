@@ -31,13 +31,19 @@ jobs:
   update:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    # The pseudonym key is a repository secret, or the secret of the same name kept in the
+    # environment BANK_LOANS_IR_SALT. On a free account GitHub hands environment secrets to a
+    # job only while the repository is public.
+    environment:
+      name: BANK_LOANS_IR_SALT
+      deployment: false
     steps:
       - name: Check the pseudonym key
         env:
           BANK_LOANS_IR_SALT: ${{ secrets.BANK_LOANS_IR_SALT }}
         run: |
           if [ -z "$BANK_LOANS_IR_SALT" ]; then
-            echo "::error::Add the repository secret BANK_LOANS_IR_SALT first: Settings > Secrets and variables > Actions."
+            echo "::error::The secret BANK_LOANS_IR_SALT is empty. Add it as a repository secret (Settings > Secrets and variables > Actions), or keep it in the environment BANK_LOANS_IR_SALT and keep the repository public."
             exit 1
           fi
       - uses: actions/checkout@v4
