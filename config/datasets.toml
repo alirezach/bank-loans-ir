@@ -1,0 +1,66 @@
+# Where each dataset lives on cbi.ir. The crawler walks: year page -> quarter page -> files.
+base_url = "https://cbi.ir"
+user_agent = "bank-loans-ir/0.1 (public-data archive; one request every 3 seconds)"
+delay_seconds = 3
+
+[months]
+"خرداد" = "03"
+"شهریور" = "06"
+"آذر" = "09"
+"اسفند" = "12"
+
+[datasets.large_current]
+title_fa = "تسهیلات و تعهدات کلان جاری"
+category = "/category/24795.aspx"
+prefix = "lc"
+[datasets.large_current.years]
+1405 = 35629
+1404 = 32559
+1403 = 30083
+1402 = 27685
+1401 = 24796
+1400 = 25292
+# Quarter list pages seen on 1405/09/18. The crawler rediscovers them; these are a cross-check.
+[datasets.large_current.quarters]
+"1400-12" = 25293
+"1401-03" = 24914
+"1401-06" = 24922
+"1401-09" = 25095
+"1401-12" = 27151
+"1402-03" = 27686
+"1402-06" = 28252
+"1402-09" = 28935
+"1402-12" = 29406
+"1403-03" = 30084
+"1403-06" = 30845
+"1403-09" = 31477
+"1403-12" = 32061
+"1404-03" = 32562
+"1404-06" = 33466
+"1404-09" = 34337
+"1404-12" = 34964
+"1405-03" = 35630
+"1405-06" = 36414
+
+[datasets.large_npl]
+title_fa = "تسهیلات کلان غیرجاری"
+category = "/category/24797.aspx"
+prefix = "ln"
+[datasets.large_npl.years]
+1405 = 35653
+1404 = 32560
+1403 = 30135
+1402 = 27689
+1401 = 24798
+
+[datasets.related]
+title_fa = "تسهیلات و تعهدات اشخاص مرتبط"
+category = "/category/24799.aspx"
+prefix = "rp"
+[datasets.related.years]
+1405 = 35677
+1404 = 32563
+1403 = 30129
+1402 = 27693
+1401 = 24800
+1400 = 25307

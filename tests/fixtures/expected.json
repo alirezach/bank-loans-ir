@@ -1,0 +1,38 @@
+{
+ "sina_1405-06_excerpt.xlsx": {
+  "ok": true,
+  "title_period": null,
+  "detail_rows": 67,
+  "entity_rows": 18,
+  "summary_rows": 8,
+  "rows_by_kind": {
+   "com": 27,
+   "fac": 40
+  },
+  "net_by_kind": {
+   "com": 2861474209926,
+   "fac": 59992272257320
+  },
+  "net_total": 62853746467246,
+  "issues": {
+   "fraction": 3
+  }
+ },
+ "sina_1401-03_excerpt.xlsx": {
+  "ok": true,
+  "title_period": "1401-03",
+  "detail_rows": 42,
+  "entity_rows": 0,
+  "summary_rows": 8,
+  "rows_by_kind": {
+   "com": 8,
+   "fac": 34
+  },
+  "net_by_kind": {
+   "com": 299636325125,
+   "fac": 0
+  },
+  "net_total": 299636325125,
+  "issues": {}
+ }
+}

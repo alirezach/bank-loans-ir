@@ -1,0 +1,270 @@
+"""Manifest -> parsed tables. Decides which file speaks for each bank and quarter."""
+from __future__ import annotations
+
+import csv
+import hashlib
+import os
+import pickle
+import re
+from collections import defaultdict
+
+import pandas as pd
+
+from . import schema
+from .banks import Banks, hints_from_filename
+from .ids import parse_nid
+from .jalali import jdate_to_iso, parse_jdate
+from .parse import Issue, Parsed, parse_workbook
+from .readers import NotExcel, sniff
+
+_LEADING_INT = re.compile(r"^\s*(\d{1,3})\b")
+PARSER_VERSION = "1"  # bump to invalidate cached parses
+
+
+def sha256_of(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def read_manifests(paths: list[str]) -> list[dict]:
+    rows = []
+    for path in paths:
+        with open(path, encoding="utf-8") as fh:
+            rows.extend(csv.DictReader(fh))
+    return rows
+
+
+def _issue(file_id, rule, severity, detail="", sheet="", count=1):
+    return dict(file_id=file_id, sheet=sheet, rule=rule, severity=severity, count=count, detail=detail)
+
+
+def plan_files(manifest: list[dict], banks: Banks, root: str = ".") -> tuple[list[dict], list[dict]]:
+    """Give every manifest row a status. Nothing is parsed here.
+
+    active       the file that speaks for its bank and quarter
+    superseded   an older file for the same bank and quarter
+    duplicate    the same bytes listed twice in one quarter
+    misfiled     the same bytes listed under another quarter as well
+    not_fetched  listed on the site, not downloaded yet (manifest state 'pending')
+    no_file      the list entry does not lead to a file
+    failed       downloaded, but not a readable workbook
+    """
+    files, issues = [], []
+    for row in manifest:
+        fid = f"{row['dataset']}:{row['period']}:{row['page_id']}"
+        rec = dict(file_id=fid, dataset=row["dataset"], period=row["period"], page_id=str(row["page_id"]),
+                   label=row["label"], published=row.get("published", ""), size_label=row.get("size_label", ""),
+                   orig_name=row.get("orig_name", ""), file_url=row.get("file_url", ""),
+                   local_path=row.get("local_path", ""), bank_id=banks.match(row["label"]),
+                   sha256="", size_bytes=0, ext="", status="", note=row.get("note", ""))
+        if rec["bank_id"] is None:
+            issues.append(_issue(fid, "unknown_bank_label", "error", row["label"]))
+        fperiod, fbank = hints_from_filename(rec["orig_name"])
+        rec["fname_period"], rec["fname_bank"] = fperiod or "", fbank or ""
+        if fbank and rec["bank_id"] and fbank != rec["bank_id"]:
+            issues.append(_issue(fid, "bank_differs_from_filename", "warn",
+                                 f"list says {rec['bank_id']}, file name says {fbank}"))
+        path = os.path.join(root, rec["local_path"]) if rec["local_path"] else ""
+        if not path or not os.path.exists(path):
+            if (row.get("state") or "").strip() == "pending":
+                rec["status"] = "not_fetched"
+            else:
+                rec["status"] = "no_file"
+                issues.append(_issue(fid, "list_entry_without_file", "warn", rec["note"] or "nothing downloaded"))
+        else:
+            rec["sha256"], rec["size_bytes"] = sha256_of(path), os.path.getsize(path)
+            try:
+                rec["ext"] = sniff(path)
+            except NotExcel as exc:
+                rec["status"] = "failed"
+                issues.append(_issue(fid, "not_excel", "error", str(exc)))
+        files.append(rec)
+
+    def slot(r):
+        return (r["dataset"], r["period"], r["bank_id"])
+
+    live = [r for r in files if not r["status"]]
+    by_slot = defaultdict(list)
+    for r in live:
+        by_slot[slot(r)].append(r)
+    by_sha = defaultdict(list)
+    for r in live:
+        by_sha[r["sha256"]].append(r)
+
+    # The same bytes listed under two quarters: one of the listings is wrong.
+    for sha, group in by_sha.items():
+        if len(group) < 2:
+            continue
+        same_slot = defaultdict(list)
+        for r in group:
+            same_slot[slot(r)].append(r)
+        for rows_ in same_slot.values():
+            for r in sorted(rows_, key=_age)[1:]:
+                r["status"] = "duplicate"
+                issues.append(_issue(r["file_id"], "duplicate_listing", "info", "same file listed twice in one quarter"))
+        owners = [rows_[0] for rows_ in same_slot.values()]
+        if len(owners) < 2:
+            continue
+
+        def score(r):
+            others = sum(1 for o in by_slot[slot(r)] if o["sha256"] != sha)
+            hinted = bool(r["fname_period"]) and r["fname_period"] == r["period"]
+            return (others == 0, hinted)
+        ranked = sorted(owners, key=lambda r: (score(r), r["period"]), reverse=True)
+        keep, rest = ranked[0], ranked[1:]
+        sure = score(keep) > score(rest[0])
+        for r in rest:
+            r["status"] = "misfiled"
+            issues.append(_issue(r["file_id"], "same_file_in_two_quarters", "warn" if sure else "error",
+                                 f"identical to {keep['file_id']}; kept under {keep['period']}"
+                                 + ("" if sure else " (tie, please check)")))
+
+    # Several different files for one bank and quarter: the newest listing wins.
+    for rows_ in by_slot.values():
+        cands = sorted([r for r in rows_ if not r["status"]], key=_age)
+        for r in cands[:-1]:
+            r["status"] = "superseded"
+            issues.append(_issue(r["file_id"], "revised_file", "info",
+                                 f"replaced by {cands[-1]['file_id']} published {cands[-1]['published']}"))
+        if cands:
+            cands[-1]["status"] = "active"
+    return files, issues
+
+
+def _age(r):
+    return (r.get("published") or "", int(r["page_id"]))
+
+
+def _parse_cached(path: str, sha: str, cache_dir: str | None) -> Parsed:
+    if cache_dir:
+        os.makedirs(cache_dir, exist_ok=True)
+        cached = os.path.join(cache_dir, f"{sha}.v{PARSER_VERSION}.pkl")
+        if os.path.exists(cached):
+            with open(cached, "rb") as fh:
+                return pickle.load(fh)
+    parsed = parse_workbook(path)
+    if cache_dir:
+        with open(cached, "wb") as fh:
+            pickle.dump(parsed, fh)
+    return parsed
+
+
+def ingest(manifest_paths: list[str], banks: Banks, cache_dir: str | None = None, log=print,
+           root: str = ".") -> dict:
+    files, issues = plan_files(read_manifests(manifest_paths), banks, root)
+    detail, ents, sums, sheets = [], [], [], []
+    for rec in files:
+        rec.update(title_period="", n_fac=0, n_com=0, n_ent=0, n_sum=0, versions="")
+        if rec["status"] != "active":
+            continue
+        parsed = _parse_cached(os.path.join(root, rec["local_path"]), rec["sha256"], cache_dir)
+        fid = rec["file_id"]
+        for i in parsed.issues:
+            issues.append(_issue(fid, i.rule, i.severity, i.detail, i.sheet, i.count))
+        for s in parsed.sheets:
+            sheets.append(dict(file_id=fid, sheet=s.name, kind=s.kind or "", version=s.version,
+                               header_row=s.header_row, n_rows=s.n_rows, fields="|".join(s.fields)))
+        rec["versions"] = "|".join(sorted({f"{s.kind}:{s.version}" for s in parsed.sheets if s.kind}))
+        rec["title_period"] = parsed.title_period or ""
+        if not parsed.ok:
+            rec["status"] = "failed"
+            continue
+        for hint, rule in ((rec["title_period"], "period_differs_from_title"),
+                           (rec["fname_period"], "period_differs_from_filename")):
+            if hint and hint != rec["period"]:
+                issues.append(_issue(fid, rule, "error", f"listed under {rec['period']}, file says {hint}"))
+        key = (fid, rec["dataset"], rec["bank_id"], rec["period"])
+        detail.extend(key + row for row in parsed.detail)
+        ents.extend(key + row for row in parsed.entities)
+        sums.extend(key + row for row in parsed.summary)
+        rec["n_fac"] = sum(1 for r in parsed.detail if r[0] == schema.FAC)
+        rec["n_com"] = len(parsed.detail) - rec["n_fac"]
+        rec["n_ent"], rec["n_sum"] = len(parsed.entities), len(parsed.summary)
+        log(f"  parsed {fid} bank={rec['bank_id']} fac={rec['n_fac']} com={rec['n_com']} ent={rec['n_ent']}")
+
+    head = ["file_id", "dataset", "bank_id", "period"]
+    exp = _frame(detail, head + schema.DETAIL_COLUMNS)
+    ent = _frame(ents, head + schema.ENT_COLUMNS)
+    summ = _frame(sums, head + schema.SUM_COLUMNS)
+    exp, more = _enrich_detail(exp)
+    issues.extend(more)
+    ent = _enrich_ids(ent, "nid_raw", "nid")
+    summ = _enrich_ids(summ, "group_nid_raw", "group_nid")
+    return dict(files=pd.DataFrame(files), sheets=pd.DataFrame(sheets), exposures=exp,
+                entities_raw=ent, group_totals=summ, issues=pd.DataFrame(issues))
+
+
+def _frame(rows: list[tuple], columns: list[str]) -> pd.DataFrame:
+    """Build a frame column by column so that rials stay exact integers.
+
+    Letting pandas infer the type would turn a money column with gaps into
+    floats; Int64 keeps every rial and still allows missing values.
+    """
+    cols = list(zip(*rows)) if rows else [[] for _ in columns]
+    data = {}
+    for name, values in zip(columns, cols):
+        if name in schema.MONEY_FIELDS:
+            data[name] = pd.array(list(values), dtype="Int64")
+        elif name in schema.FLOAT_FIELDS:
+            data[name] = pd.array(list(values), dtype="Float64")
+        elif name == "row_no":
+            data[name] = pd.array(list(values), dtype="Int64")
+        else:
+            data[name] = pd.Series(list(values), dtype="object")
+    return pd.DataFrame(data, columns=columns)
+
+
+def _enrich_ids(df: pd.DataFrame, raw_col: str, out_col: str) -> pd.DataFrame:
+    cache: dict = {}
+
+    def one(v):
+        if v not in cache:
+            cache[v] = parse_nid(v)
+        return cache[v]
+    parsed = [one(v) for v in df[raw_col]]
+    for suffix, values in (("", [p.value for p in parsed]), ("_kind", [p.kind for p in parsed]),
+                           ("_ok", [p.checksum_ok for p in parsed]), ("_note", [p.note for p in parsed])):
+        df[out_col + suffix] = pd.Series(values, dtype="object", index=df.index)
+    return df
+
+
+def _enrich_detail(exp: pd.DataFrame) -> tuple[pd.DataFrame, list[dict]]:
+    issues = []
+    exp = _enrich_ids(exp, "customer_nid_raw", "customer_nid_given")
+    exp = _enrich_ids(exp, "group_nid_raw", "group_nid_given")
+    cache: dict = {}
+
+    def jd(v):
+        if v not in cache:
+            cache[v] = parse_jdate(v)
+        return cache[v]
+    dates = [jd(v) for v in exp["contract_date_raw"]]
+    jdates = [d[0] for d in dates]
+    iso: dict = {}
+    exp["contract_jdate"] = pd.Series(jdates, dtype="object", index=exp.index)
+    exp["contract_date_note"] = pd.Series([d[1] for d in dates], dtype="object", index=exp.index)
+    exp["contract_gdate"] = pd.Series([iso.setdefault(j, jdate_to_iso(j)) if j else None for j in jdates],
+                                      dtype="object", index=exp.index)
+    codes = [int(m.group(1)) if isinstance(v, str) and (m := _LEADING_INT.match(v)) else None
+             for v in exp["type_raw"]]
+    exp["type_code"] = pd.array(codes, dtype="Int64")
+    # Early templates have no «خالص تسهیلات» column; the outstanding balance stands in for it.
+    balance = exp["bal_current"].fillna(0) + exp["bal_npl"].fillna(0)
+    derived = exp["net"].isna() & (exp["bal_current"].notna() | exp["bal_npl"].notna())
+    exp["net_eff"] = exp["net"].where(~derived, balance)
+    exp["net_is_derived"] = derived.astype(bool)
+    parts = exp["npl_overdue"].fillna(0) + exp["npl_deferred"].fillna(0) + exp["npl_doubtful"].fillna(0)
+    has_parts = exp[["npl_overdue", "npl_deferred", "npl_doubtful"]].notna().any(axis=1)
+    exp["npl_eff"] = exp["bal_npl"].where(exp["bal_npl"].notna(), parts.where(has_parts))
+    for (fid, kind), part in exp.groupby(["file_id", "kind"]):
+        bad = part[part["contract_jdate"].isna() & part["contract_date_note"].notna()]
+        if len(bad):
+            sample = ", ".join(map(repr, bad["contract_date_raw"].head(5)))
+            issues.append(_issue(fid, "unreadable_contract_date", "warn", sample, kind, len(bad)))
+        two = int((part["contract_date_note"] == "two_digit_year").sum())
+        if two:
+            issues.append(_issue(fid, "two_digit_year_in_date", "info", "13xx assumed", kind, two))
+    return exp, issues

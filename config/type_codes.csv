@@ -1,0 +1,20 @@
+kind,code,label_fa,status,note
+fac,1,"تسهیلات اعطایی، اعم از ریالی و ارزی، شامل اصل و سود و وجه التزام تأخیر تأدیه دین",seen_in_data,"متن خود بانک در فایل‌هایی که به‌جای کد، برچسب نوشته‌اند"
+fac,0,,unknown,
+fac,2,,unknown,
+fac,4,,unknown,
+fac,5,,unknown,
+fac,7,,unknown,
+fac,8,,unknown,
+fac,12,,unknown,
+fac,15,,unknown,
+fac,16,,unknown,
+fac,17,,unknown,
+com,1,,unknown,
+com,2,,unknown,"پرتکرارترین کد تعهدات"
+com,3,,unknown,
+com,4,,unknown,
+com,6,,unknown,
+com,7,,unknown,
+com,8,,unknown,
+com,10,,unknown,
