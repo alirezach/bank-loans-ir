@@ -48,7 +48,7 @@ def plan_files(manifest: list[dict], banks: Banks, root: str = ".") -> tuple[lis
     superseded   an older file for the same bank and quarter
     duplicate    the same bytes listed twice in one quarter
     misfiled     the same bytes listed under another quarter as well
-    not_fetched  listed on the site, not downloaded yet (manifest state 'pending')
+    not_fetched  listed on the site, but the file is not on this machine (yet)
     no_file      the list entry does not lead to a file
     failed       downloaded, but not a readable workbook
     """
@@ -69,7 +69,8 @@ def plan_files(manifest: list[dict], banks: Banks, root: str = ".") -> tuple[lis
                                  f"list says {rec['bank_id']}, file name says {fbank}"))
         path = os.path.join(root, rec["local_path"]) if rec["local_path"] else ""
         if not path or not os.path.exists(path):
-            if (row.get("state") or "").strip() == "pending":
+            # 'fetched' with no file here: downloaded on another machine, not on this one yet.
+            if (row.get("state") or "").strip() in ("pending", "fetched"):
                 rec["status"] = "not_fetched"
             else:
                 rec["status"] = "no_file"

@@ -26,10 +26,10 @@ class Masker:
     def __init__(self, salt_path: str):
         if not os.path.exists(salt_path):
             os.makedirs(os.path.dirname(salt_path) or ".", exist_ok=True)
-            with open(salt_path, "w", encoding="ascii") as fh:
+            with open(salt_path, "w", encoding="utf-8") as fh:
                 fh.write(secrets.token_hex(32))
-        with open(salt_path, encoding="ascii") as fh:
-            self._key = fh.read().strip().encode("ascii")
+        with open(salt_path, encoding="utf-8") as fh:
+            self._key = fh.read().strip().encode("utf-8")
         self._cache: dict[str, str] = {}
 
     def pid(self, code: str) -> str:

@@ -24,9 +24,16 @@ def cmd_crawl(a) -> int:
     from .pipeline import load_config
     rep = crawl(load_config(a.root), a.root, a.dataset, a.year, not a.no_download, a.limit)
     print(f"quarters read {rep['quarters']}, files listed {rep['listed']}, new {rep['new']}, "
-          f"downloaded {rep['downloaded']}, without file {rep['no_file']}")
+          f"downloaded {rep['downloaded']}, without file {rep['no_file']}, failed {rep['failed']}")
     for note in rep["notes"]:
         print("  !", note)
+    # A run that reached nothing must not look like a run with nothing new.
+    if rep["stopped"] or rep["quarters"] == 0:
+        print("the site could not be read; nothing else was done", file=sys.stderr)
+        return 1
+    if rep["failed"] and not rep["downloaded"]:
+        print("the lists were read, but every download failed", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -85,7 +92,7 @@ def cmd_board_import(a) -> int:
 def cmd_fx_update(a) -> int:
     from .fx import update
     series = update(os.path.join(a.root, "data", "fx", "USD2Rials.csv"))
-    print("USD series up to", series.last_date())
+    print("USD series up to", series.last_date)
     return 0
 
 

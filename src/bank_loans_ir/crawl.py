@@ -6,10 +6,12 @@ no_file (the list entry does not lead to an Excel file).
 
 Not yet run against the live site from this code: the list parser is tested on
 saved markup only. Unknown page layouts stop the crawl instead of being guessed.
+A site that does not answer stops it too, within a minute, instead of retrying for an hour.
 """
 from __future__ import annotations
 
 import csv
+import http.client
 import os
 import re
 import time
@@ -36,15 +38,39 @@ class ListFormatError(ValueError):
 
 
 class FetchError(IOError):
-    pass
+    """One address could not be read."""
+
+
+class SiteUnreachable(RuntimeError):
+    """The site does not answer this machine; going on would only burn time."""
 
 
 class Http:
     """One polite GET at a time: fixed delay, a few retries, a plain user agent."""
 
+    GIVE_UP_AFTER = 3   # addresses in a row that could not be read
+
     def __init__(self, base_url: str, user_agent: str, delay: float = 3, sleep=time.sleep, timeout: int = 60):
         self.base, self.ua, self.delay, self.sleep, self.timeout = base_url.rstrip("/"), user_agent, delay, sleep, timeout
         self._first = True
+        self._dead_in_a_row = 0
+
+    def probe(self, path: str = "/") -> None:
+        """One quick request before the walk, so a site that does not answer costs seconds, not an hour."""
+        url = self.base + path
+        last = None
+        for attempt in range(2):
+            if attempt:
+                self.sleep(self.delay)
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": self.ua})
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    resp.read(512)
+                self._first = False
+                return
+            except (OSError, http.client.HTTPException) as exc:   # refused, timed out, cut off half way
+                last = exc
+        raise SiteUnreachable(f"{url} did not answer: {last}")
 
     def get(self, path: str) -> tuple[bytes, dict]:
         url = path if path.startswith("http") else self.base + path
@@ -56,9 +82,18 @@ class Http:
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": self.ua})
                 with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    return resp.read(), {k.lower(): v for k, v in resp.headers.items()}
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+                    out = resp.read(), {k.lower(): v for k, v in resp.headers.items()}
+                self._dead_in_a_row = 0
+                return out
+            except urllib.error.HTTPError as exc:
                 last = exc
+                if exc.code in (401, 403, 404, 410):   # asking again will not change the answer
+                    break
+            except (OSError, http.client.HTTPException) as exc:   # refused, timed out, cut off half way
+                last = exc
+        self._dead_in_a_row += 1
+        if self._dead_in_a_row >= self.GIVE_UP_AFTER:
+            raise SiteUnreachable(f"{self._dead_in_a_row} addresses in a row could not be read; the last was {url}: {last}")
         raise FetchError(f"{url}: {last}")
 
     def text(self, path: str) -> str:
@@ -158,9 +193,21 @@ def crawl(cfg: dict, root: str = ".", dataset: str = "large_current", years=None
     http = http or Http(cfg["base_url"], cfg["user_agent"], cfg.get("delay_seconds", 3))
     path = os.path.join(root, "data", "manifest", f"{dataset}.csv")
     rows = read_manifest(path)
-    report = dict(quarters=0, listed=0, new=0, downloaded=0, no_file=0, notes=[])
+    report = dict(quarters=0, listed=0, new=0, downloaded=0, no_file=0, failed=0, stopped=False, notes=[])
     want = {int(y) for y in years} if years else None
+    try:
+        if hasattr(http, "probe"):
+            http.probe(ds["category"])
+        _walk(cfg, root, dataset, ds, http, rows, path, report, want, do_download, limit, log)
+    except SiteUnreachable as exc:   # every change so far is already in the manifest on disk
+        report["stopped"] = True
+        report["notes"].append(f"stopped: {exc}")
+        return report
+    write_manifest(path, rows)
+    return report
 
+
+def _walk(cfg, root, dataset, ds, http, rows, path, report, want, do_download, limit, log) -> None:
     found = {}
     for year, yid in sorted(ds.get("years", {}).items()):
         if want and int(year) not in want:
@@ -233,10 +280,9 @@ def crawl(cfg: dict, root: str = ".", dataset: str = "large_current", years=None
             try:
                 download(http, row, ds.get("prefix", dataset), root)
             except FetchError as exc:
+                report["failed"] += 1
                 report["notes"].append(f"{row['period']} {row['label']}: {exc}")
                 continue
             report["downloaded" if row["state"] == "fetched" else "no_file"] += 1
             write_manifest(path, rows)
             log(f"{row['period']}  {row['label']}  {row['state']}")
-    write_manifest(path, rows)
-    return report

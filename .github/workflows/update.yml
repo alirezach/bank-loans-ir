@@ -1,45 +1,100 @@
-# Refresh the archive: fetch new bank files, rebuild, commit the manifest and the USD series.
-# Not run yet. Start it by hand first (Actions > update > Run workflow) and check that cbi.ir
-# answers GitHub's runners. When a manual run passes, uncomment the schedule to run it weekly.
+# Refresh the archive: read the lists on cbi.ir, download new bank files, rebuild, and commit
+# the manifest and the USD series.
+#
+# Run it by hand: Actions > update > Run workflow. Start with limit 3 to see whether cbi.ir
+# answers GitHub's machines at all; the Crawl step stops within a minute if it does not.
+# Then raise the limit. Newest quarters come first and every run continues where the last
+# one stopped.
+#
+# When manual runs pass, uncomment the schedule. Twice a week on purpose: the downloaded files
+# live in the Actions cache, and GitHub deletes a cache that nobody has read for 7 days.
 name: update
 on:
   # schedule:
-  #   - cron: "17 3 * * 1"
+  #   - cron: "17 3 * * 1,4"
   workflow_dispatch:
+    inputs:
+      limit:
+        description: "Files to download in this run (0 = no limit)"
+        default: "100"
+      year:
+        description: "Only this Jalali year, e.g. 1405 (empty = every year)"
+        default: ""
 permissions:
   contents: write
+concurrency:
+  group: update
+  cancel-in-progress: false
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
+      - name: Check the pseudonym key
+        env:
+          BANK_LOANS_IR_SALT: ${{ secrets.BANK_LOANS_IR_SALT }}
+        run: |
+          if [ -z "$BANK_LOANS_IR_SALT" ]; then
+            echo "::error::Add the repository secret BANK_LOANS_IR_SALT first: Settings > Secrets and variables > Actions."
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - run: pip install -e ".[dev]"
       - run: python tests/run.py
-      # Raw files are not in git; keep them between runs so only new files are downloaded.
-      - uses: actions/cache@v4
+      # Bank files and their parsed copies are not in git; the cache carries them between runs.
+      - uses: actions/cache/restore@v4
         with:
-          path: data/raw
-          key: raw-${{ github.run_id }}
-          restore-keys: raw-
-      - run: bank-loans-ir fx-update
-      - run: bank-loans-ir crawl --dataset large_current
-      - run: bank-loans-ir build --no-db
+          path: |
+            data/raw
+            data/cache
+          key: files-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: files-
+      - name: Refresh the USD series
+        run: bank-loans-ir fx-update || echo "::warning::The USD series was not refreshed; the stored copy is used."
+      - name: Crawl
+        id: crawl
         env:
-          BANK_LOANS_IR_SALT: ${{ secrets.BANK_LOANS_IR_SALT }}
+          LIMIT: ${{ inputs.limit }}
+          YEAR: ${{ inputs.year }}
+        run: |
+          limit="${LIMIT:-100}"   # scheduled runs have no inputs
+          args=(--dataset large_current)
+          if [ -n "$YEAR" ]; then args+=(--year "$YEAR"); fi
+          if [ "$limit" != "0" ]; then args+=(--limit "$limit"); fi
+          bank-loans-ir crawl "${args[@]}"
+      # From here on, keep what this run fetched even if a later step fails.
       - name: Commit the manifest and the USD series
+        if: always() && steps.crawl.outcome != 'skipped'
         run: |
           git config user.name "bank-loans-ir-bot"
           git config user.email "bank-loans-ir-bot@users.noreply.github.com"
           git add data/manifest data/fx
-          git diff --cached --quiet || git commit -m "data: refresh $(date -u +%F)"
-          git push
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "data: refresh $(date -u +%F)"
+          git pull --rebase origin "$GITHUB_REF_NAME"
+          git push origin "HEAD:$GITHUB_REF_NAME"
+      - run: bank-loans-ir build --no-db
+        env:
+          BANK_LOANS_IR_SALT: ${{ secrets.BANK_LOANS_IR_SALT }}
+      - name: Save the files for the next run
+        if: always() && hashFiles('data/raw/**') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/raw
+            data/cache
+          key: files-${{ github.run_id }}-${{ github.run_attempt }}
+      - run: bank-loans-ir status
+        if: always() && steps.crawl.outcome != 'skipped'
       - uses: actions/upload-artifact@v4
         with:
           name: bank-loans-ir-out
+          retention-days: 5
           path: |
             data/out/*.csv
             data/out/*.json

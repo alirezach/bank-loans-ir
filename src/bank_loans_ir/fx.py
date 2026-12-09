@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import io
 import os
+import urllib.request
 from bisect import bisect_right
 
 from .jalali import parse_jdate
@@ -15,6 +16,12 @@ from .numbers import to_rial
 
 SOURCE_URL = "https://raw.githubusercontent.com/alirezach/usd2Rials-tracker/main/USD2Rials.csv"
 MAX_GAP_DAYS = 10
+
+
+def _download(url: str, timeout: int) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "bank-loans-ir"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
 
 
 class UsdSeries:
@@ -43,10 +50,7 @@ class UsdSeries:
 
     @classmethod
     def fetch(cls, url: str = SOURCE_URL, timeout: int = 30) -> "UsdSeries":
-        import requests
-        resp = requests.get(url, timeout=timeout)
-        resp.raise_for_status()
-        return cls.from_csv(resp.content.decode("utf-8-sig"))
+        return cls.from_csv(_download(url, timeout).decode("utf-8-sig"))
 
     def rate_on(self, jdate: str) -> tuple[int | None, str | None]:
         """(rials per dollar, date actually used): that day, else the last day before it."""
@@ -69,11 +73,13 @@ def _days_between(a: str, b: str) -> int:
 
 
 def update(path: str, url: str = SOURCE_URL, timeout: int = 30) -> UsdSeries:
-    """Download the latest series, keep a copy at `path`, and return it."""
-    import requests
-    resp = requests.get(url, timeout=timeout)
-    resp.raise_for_status()
+    """Download the latest series, keep a copy at `path`, and return it.
+
+    The download is read before it is stored, so an error page never replaces a good copy.
+    """
+    data = _download(url, timeout)
+    series = UsdSeries.from_csv(data.decode("utf-8-sig"))
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     with open(path, "wb") as fh:
-        fh.write(resp.content)
-    return UsdSeries.from_csv(path)
+        fh.write(data)
+    return series
