@@ -1,0 +1,13 @@
+# Raw bank files are large; the manifest records what was fetched and from where.
+data/raw/
+data/cache/
+data/out/
+data/build.log
+*.log
+# The key that turns natural persons' national codes into pseudonyms. Never commit it.
+config/manual/.salt
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.venv/
