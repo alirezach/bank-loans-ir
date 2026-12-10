@@ -1,10 +1,12 @@
 """Checks that do not change data: they only say where a file disagrees with itself."""
 from __future__ import annotations
 
+import re
+
 import pandas as pd
 
 from . import schema
-from .jalali import period_end
+from .jalali import parse_jdate, period_end
 
 RATE_MAX, TERM_MAX_MONTHS = 60, 480
 
@@ -36,55 +38,77 @@ def control_totals(exp: pd.DataFrame, sums: pd.DataFrame) -> pd.DataFrame:
 
 
 SHIFT_RULES = {
-    # rule: (threshold, how the share is measured)
-    "numeric_currency": 0.20,
-    "type_code_over_99": 0.05,
-    "unreadable_contract_date": 0.05,
-    "rate_zero": 0.90,
-    "rate_over_100": 0.02,
-    "total_twice_other": 0.05,
+    # rule: share of the sheet's rows above which the column is reported
+    "numeric_currency": 0.20,          # numbers where the currency name should be
+    "type_code_over_99": 0.05,         # amounts or dates where the type code should be
+    "unreadable_contract_date": 0.05,  # neither a date nor an empty marker
+    "rate_zero": 0.90,                 # the rate is 0 almost everywhere
+    "rate_over_100": 0.02,             # dates or amounts where the rate should be
+    "total_twice_other": 0.05,         # total collateral is exactly twice the last part
 }
+SHIFT_MIN_HITS = 3   # a typo or two in a short sheet is not a shift
+SHIFT_PREFIX = "column_shift_suspect_"
+_DIGIT = re.compile(r"\d")
+
+
+def _shape(value) -> str:
+    """A cell as a report may show it: short values as they are, longer ones with every digit as 9.
+
+    A value under the wrong header can be anything, a person's national code included, so only
+    its shape is reported: '99999999999' is an amount, '9999/99/99' a date.
+    """
+    text = str(value).strip()
+    return text if len(text) <= 6 else _DIGIT.sub("9", text)
+
+
+def _top(values, n: int = 3) -> str:
+    """The most common shapes with their counts, in a fixed order: '0 x444, 9999/99/99 x12'."""
+    counts: dict[str, int] = {}
+    for value in values:
+        key = _shape(value)
+        counts[key] = counts.get(key, 0) + 1
+    return ", ".join(f"{k} x{c}" for k, c in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:n])
 
 
 def column_shift_checks(exp: pd.DataFrame) -> list[dict]:
-    """Warn when a sheet's values look like they sit one column off. Nothing is repaired or dropped."""
+    """Sheets whose values look like they sit under the wrong header. Warnings only: nothing is moved or dropped.
+
+    Every share is taken over all rows of the sheet (one file, one kind), and a rule also needs
+    SHIFT_MIN_HITS rows. An empty marker in the date column ('0', '-', '0000/00/00') is not a hit.
+    """
     out: list[dict] = []
     for (fid, kind), part in exp.groupby(["file_id", "kind"]):
-        def share(mask, base):
-            n = int(base.sum())
-            return (int(mask.sum()) / n) if n else 0.0, int(mask.sum())
+        rows = len(part)
 
-        def add(rule, ratio_hits, detail):
-            ratio, hits = ratio_hits
-            if hits and ratio > SHIFT_RULES[rule.removeprefix("column_shift_suspect_")]:
-                out.append(_issue(fid, rule, "warn", detail, kind, hits))
+        def add(rule, mask, sample=None):
+            mask = mask.fillna(False).astype(bool)
+            hits = int(mask.sum())
+            if hits >= SHIFT_MIN_HITS and hits / rows > SHIFT_RULES[rule]:
+                detail = f"{hits} of {rows} rows" + (f": {_top(sample[mask])}" if sample is not None else "")
+                out.append(_issue(fid, SHIFT_PREFIX + rule, "warn", detail, kind, hits))
 
         if "currency" in part:
-            cur = part["currency"].dropna().astype(str).str.strip()
-            is_num = pd.to_numeric(cur, errors="coerce").notna()
-            add("column_shift_suspect_numeric_currency", share(is_num, pd.Series(True, index=cur.index)),
-                "ارز عددی است: " + ", ".join(cur[is_num].head(3)))
+            cur = part["currency"].astype("string").str.strip()
+            add("numeric_currency", pd.to_numeric(cur, errors="coerce").notna(), cur)
         if "type_raw" in part:
-            t = pd.to_numeric(part["type_raw"], errors="coerce")
-            big = t > 99
-            add("column_shift_suspect_type_code_over_99", share(big, t.notna()),
-                "کد نوع بزرگ‌تر از ۹۹: " + ", ".join(str(int(v)) for v in t[big].dropna().drop_duplicates().head(3)))
-        if "contract_date_raw" in part and "contract_jdate" in part:
-            has_raw = part["contract_date_raw"].notna() & part["contract_date_raw"].astype(str).str.strip().ne("")
-            bad = has_raw & part["contract_jdate"].isna()
-            add("column_shift_suspect_unreadable_contract_date", share(bad, has_raw),
-                "تاریخ قرارداد خوانده نشد: " + ", ".join(part.loc[bad, "contract_date_raw"].astype(str).head(3)))
+            raw = part["type_raw"].astype("string").str.strip()
+            lead = pd.to_numeric(raw.str.extract(r"^(\d+)", expand=False), errors="coerce")
+            add("type_code_over_99", (lead > 99) | (pd.to_numeric(raw, errors="coerce") > 99), raw)
+        if "contract_date_raw" in part:
+            raw = part["contract_date_raw"]
+            unreadable = set()
+            for value in raw.dropna().unique():
+                jdate, note = parse_jdate(value)
+                if jdate is None and note is not None:   # the same test as unreadable_contract_date
+                    unreadable.add(value)
+            add("unreadable_contract_date", raw.isin(unreadable), raw)
         if kind == schema.FAC and "rate_pct" in part:
-            r = part["rate_pct"]
-            known = r.notna()
-            add("column_shift_suspect_rate_zero", share(r.eq(0), known), "نرخ صفر در بیشتر ردیف‌ها")
-            add("column_shift_suspect_rate_over_100", share(r > 100, known), "نرخ بیش از ۱۰۰: " + ", ".join(
-                str(v) for v in r[r > 100].dropna().drop_duplicates().head(3)))
+            rate = part["rate_pct"]
+            add("rate_zero", rate.eq(0))
+            add("rate_over_100", rate > 100, rate)
         if "col_total" in part and "col_other" in part:
-            other = part["col_other"]
-            has = other.notna() & (other > 0) & part["col_total"].notna()
-            twice = has & ((part["col_total"] - 2 * other).abs() <= 20)
-            add("column_shift_suspect_total_twice_other", share(twice, has), "جمع وثایق دو برابر «سایر» است")
+            other, total = part["col_other"], part["col_total"]
+            add("total_twice_other", other.notna() & total.notna() & (other > 0) & ((total - 2 * other).abs() <= 20))
     return out
 
 

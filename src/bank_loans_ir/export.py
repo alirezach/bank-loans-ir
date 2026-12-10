@@ -62,6 +62,12 @@ ISSUE_FA = {
     "bank_differs_from_filename": "نام بانک در فهرست با نام فایل نمی‌خواند",
     "period_differs_from_title": "فصل فهرست با عنوان فایل نمی‌خواند",
     "period_differs_from_filename": "فصل فهرست با نام فایل نمی‌خواند",
+    "column_shift_suspect_numeric_currency": "ستون با سرستونش نمی‌خواند: زیر «نوع ارز» عدد نشسته",
+    "column_shift_suspect_type_code_over_99": "ستون با سرستونش نمی‌خواند: زیر «نوع» عدد بالای ۹۹ نشسته",
+    "column_shift_suspect_unreadable_contract_date": "ستون با سرستونش نمی‌خواند: زیر «تاریخ قرارداد» تاریخ نیست",
+    "column_shift_suspect_rate_zero": "ستون با سرستونش نمی‌خواند: «نرخ سود» تقریباً همه‌جا صفر است",
+    "column_shift_suspect_rate_over_100": "ستون با سرستونش نمی‌خواند: زیر «نرخ سود» عدد بالای ۱۰۰ نشسته",
+    "column_shift_suspect_total_twice_other": "ستون با سرستونش نمی‌خواند: «جمع ارزش وثایق» دو برابر «سایر» است",
 }
 
 
