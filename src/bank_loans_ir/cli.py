@@ -28,6 +28,10 @@ def cmd_crawl(a) -> int:
     for note in rep["notes"]:
         print("  !", note)
     # A run that reached nothing must not look like a run with nothing new.
+    if rep["stopped"] and rep["downloaded"]:
+        print(f"the site stopped answering part way; the {rep['downloaded']} files downloaded before that are kept",
+              file=sys.stderr)
+        return 1
     if rep["stopped"] or rep["quarters"] == 0:
         print("the site could not be read; nothing else was done", file=sys.stderr)
         return 1

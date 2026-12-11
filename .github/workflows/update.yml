@@ -84,7 +84,9 @@ jobs:
           git commit -m "data: refresh $(date -u +%F)"
           git pull --rebase origin "$GITHUB_REF_NAME"
           git push origin "HEAD:$GITHUB_REF_NAME"
+      # A crawl that stopped part way still leaves files worth building; the job stays red.
       - run: bank-loans-ir build --no-db
+        if: always() && steps.crawl.outcome != 'skipped' && hashFiles('data/raw/**') != ''
         env:
           BANK_LOANS_IR_SALT: ${{ secrets.BANK_LOANS_IR_SALT }}
       - name: Save the files for the next run
@@ -98,6 +100,7 @@ jobs:
       - run: bank-loans-ir status
         if: always() && steps.crawl.outcome != 'skipped'
       - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('data/out/**') != ''
         with:
           name: bank-loans-ir-out
           retention-days: 5

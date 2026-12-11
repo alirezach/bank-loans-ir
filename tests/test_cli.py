@@ -117,3 +117,19 @@ def test_a_missing_page_is_asked_for_once():
         except FetchError:
             pass
     assert calls == ["https://cbi.ir/page/1.aspx"], calls
+
+
+def test_a_crawl_stopped_part_way_says_what_it_kept():
+    from bank_loans_ir import crawl as crawl_mod
+
+    def stopped(*args, **kwargs):
+        return dict(quarters=19, listed=500, new=0, downloaded=99, no_file=0, failed=9, stopped=True,
+                    notes=["stopped: 3 addresses in a row could not be read"])
+
+    with tempfile.TemporaryDirectory() as root:
+        config_without_delay(root)
+        with patched(crawl_mod, "crawl", stopped):
+            code, out, err = run("--root", root, "crawl")
+    assert code == 1, (out, err)
+    assert "99 files downloaded before that are kept" in out + err, (out, err)
+    assert "nothing else was done" not in out + err
