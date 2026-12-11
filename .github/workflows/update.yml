@@ -6,12 +6,16 @@
 # Then raise the limit. Newest quarters come first and every run continues where the last
 # one stopped.
 #
-# When manual runs pass, uncomment the schedule. Twice a week on purpose: the downloaded files
-# live in the Actions cache, and GitHub deletes a cache that nobody has read for 7 days.
+# It also runs by itself on Mondays and Thursdays at 03:17 UTC. Twice a week on purpose: the
+# downloaded files live in the Actions cache, and GitHub deletes a cache that nobody has read
+# for 7 days. The lasting copy is the release "raw-files": one zip per quarter, refreshed by
+# every run, and read back when the cache is gone. GitHub switches the schedule of a public
+# repository off after 60 days without activity in the repository; a manual run or a commit
+# keeps it on.
 name: update
 on:
-  # schedule:
-  #   - cron: "17 3 * * 1,4"
+  schedule:
+    - cron: "17 3 * * 1,4"
   workflow_dispatch:
     inputs:
       limit:
@@ -60,6 +64,11 @@ jobs:
             data/cache
           key: files-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: files-
+      - name: Bring the bank files back from the release when the cache is gone
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash .github/scripts/raw_files_release.sh pull || echo "::warning::The bank files could not be read from the release; the crawl downloads them from cbi.ir."
       - name: Refresh the USD series
         run: bank-loans-ir fx-update || echo "::warning::The USD series was not refreshed; the stored copy is used."
       - name: Crawl
@@ -97,6 +106,12 @@ jobs:
             data/raw
             data/cache
           key: files-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Keep the bank files in the release raw-files
+        if: always() && hashFiles('data/raw/**') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash .github/scripts/raw_files_release.sh push
       - run: bank-loans-ir status
         if: always() && steps.crawl.outcome != 'skipped'
       - uses: actions/upload-artifact@v4
