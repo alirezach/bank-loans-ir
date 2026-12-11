@@ -18,7 +18,23 @@ from .parse import Issue, Parsed, parse_workbook
 from .readers import NotExcel, sniff
 
 _LEADING_INT = re.compile(r"^\s*(\d{1,3})\b")
-PARSER_VERSION = "3"  # bump to invalidate cached parses
+PARSER_VERSION = "4"
+_PARSER_SOURCES = ("parse.py", "schema.py", "readers.py", "numbers.py", "textnorm.py", "jalali.py")
+
+
+def parser_stamp() -> str:
+    """Names the code a cached parse came from.
+
+    A parse kept from an earlier run is only as good as the reader and the column contract
+    that made it. The stamp covers their source, so any change to them makes every cached
+    parse stale without anybody having to remember a version number.
+    """
+    h = hashlib.sha1(PARSER_VERSION.encode())
+    here = os.path.dirname(os.path.abspath(__file__))
+    for name in _PARSER_SOURCES:
+        with open(os.path.join(here, name), "rb") as fh:
+            h.update(fh.read())
+    return h.hexdigest()[:12]
 
 
 def sha256_of(path: str) -> str:
@@ -139,10 +155,10 @@ def _age(r):
     return (r.get("published") or "", int(r["page_id"]))
 
 
-def _parse_cached(path: str, sha: str, cache_dir: str | None) -> Parsed:
+def _parse_cached(path: str, sha: str, cache_dir: str | None, stamp: str | None = None) -> Parsed:
     if cache_dir:
         os.makedirs(cache_dir, exist_ok=True)
-        cached = os.path.join(cache_dir, f"{sha}.v{PARSER_VERSION}.pkl")
+        cached = os.path.join(cache_dir, f"{sha}.{stamp or parser_stamp()}.pkl")
         if os.path.exists(cached):
             with open(cached, "rb") as fh:
                 return pickle.load(fh)
@@ -153,15 +169,27 @@ def _parse_cached(path: str, sha: str, cache_dir: str | None) -> Parsed:
     return parsed
 
 
+def _drop_stale_parses(cache_dir: str | None, stamp: str) -> int:
+    """Remove parses made by other code, so the cache does not grow with every change."""
+    if not cache_dir or not os.path.isdir(cache_dir):
+        return 0
+    stale = [n for n in os.listdir(cache_dir) if n.endswith(".pkl") and not n.endswith(f".{stamp}.pkl")]
+    for name in stale:
+        os.remove(os.path.join(cache_dir, name))
+    return len(stale)
+
+
 def ingest(manifest_paths: list[str], banks: Banks, cache_dir: str | None = None, log=print,
            root: str = ".") -> dict:
     files, issues = plan_files(read_manifests(manifest_paths), banks, root)
     detail, ents, sums, sheets = [], [], [], []
+    stamp = parser_stamp()
+    _drop_stale_parses(cache_dir, stamp)
     for rec in files:
         rec.update(title_period="", n_fac=0, n_com=0, n_ent=0, n_sum=0, versions="")
         if rec["status"] != "active":
             continue
-        parsed = _parse_cached(os.path.join(root, rec["local_path"]), rec["sha256"], cache_dir)
+        parsed = _parse_cached(os.path.join(root, rec["local_path"]), rec["sha256"], cache_dir, stamp)
         fid = rec["file_id"]
         for i in parsed.issues:
             issues.append(_issue(fid, i.rule, i.severity, i.detail, i.sheet, i.count))
