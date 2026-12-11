@@ -116,24 +116,92 @@ def _title_period(title: str) -> str | None:
 
 def parse_workbook(path: str, strict: bool = True) -> Parsed:
     out = Parsed()
+    spans: list[tuple] = []  # (sheet, kind, first row, one past the last row) in out.detail
     try:
         sheets = iter_sheets(path)
         for sheet_name, row_iter in sheets:
-            _parse_sheet(out, clean_text(sheet_name), row_iter, strict)
+            name = clean_text(sheet_name)
+            start = len(out.detail)
+            _parse_sheet(out, name, row_iter, strict)
+            if len(out.detail) > start:
+                spans.append((name, out.detail[start][0], start, len(out.detail)))
     except NotExcel as exc:
         out.ok = False
         out.issues.append(Issue("not_excel", "error", detail=str(exc)))
     except Exception as exc:  # a corrupt workbook must not stop the batch
         out.ok = False
         out.issues.append(Issue("unreadable_workbook", "error", detail=f"{type(exc).__name__}: {exc}"))
+    settled = _settle_repeated_detail_sheets(out, spans)
     kinds = Counter(s.kind for s in out.sheets if s.kind)
     for kind, n in kinds.items():
-        if n > 1:
+        if n > 1 and kind not in settled:
             out.issues.append(Issue("duplicate_sheet_kind", "warn", detail=f"{kind} x{n}"))
     if out.ok and not (kinds.get(schema.FAC) or kinds.get(schema.COM)):
         out.ok = False
         out.issues.append(Issue("no_detail_sheet", "error", detail="no facilities or commitments sheet"))
     return out
+
+
+def _settle_repeated_detail_sheets(out: Parsed, spans: list[tuple]) -> set[str]:
+    """Two detail sheets of one kind are never added up.
+
+    Some early workbooks carry a second facilities sheet that only repeats the non-current
+    rows of the first. When every row of a later sheet is already in the sheets before it,
+    that sheet is dropped and the drop is recorded. When it holds rows of its own, nobody can
+    say whether the sheets belong together, so the file is refused instead of summed.
+
+    Rows are the same loan when everything but the collateral columns agrees. A repeat whose
+    collateral differs is still dropped, the first sheet's collateral is kept as written, and
+    the number of such rows is recorded as a warning.
+    """
+    settled: set[str] = set()
+    drop: list[tuple[int, int]] = []
+    for kind in (schema.FAC, schema.COM):
+        mine = [sp for sp in spans if sp[1] == kind]
+        if len(mine) < 2:
+            continue
+        settled.add(kind)
+        first_name = mine[0][0]
+        seen = Counter(_row_key(r) for r in out.detail[mine[0][2]:mine[0][3]])
+        seen_full = Counter(_row_key(r, collateral=True) for r in out.detail[mine[0][2]:mine[0][3]])
+        for name, _, start, end in mine[1:]:
+            rows = Counter(_row_key(r) for r in out.detail[start:end])
+            extra = sum((rows - seen).values())
+            if extra == 0:
+                drop.append((start, end))
+                out.issues.append(Issue("repeated_sheet_dropped", "info", name, end - start,
+                                        f"every row is also in sheet '{first_name}'; counted once"))
+                full = Counter(_row_key(r, collateral=True) for r in out.detail[start:end])
+                differ = sum((full - seen_full).values())
+                if differ:
+                    out.issues.append(Issue(
+                        "repeated_sheet_collateral_differs", "warn", name, differ,
+                        f"same loans as sheet '{first_name}' but {differ} of {end - start} rows "
+                        f"show other collateral figures; '{first_name}' was kept as written"))
+            else:
+                out.ok = False
+                out.issues.append(Issue("second_detail_sheet_differs", "error", name, extra,
+                                        f"{kind}: {extra} of {end - start} rows are not in sheet "
+                                        f"'{first_name}'; the two sheets were not added up"))
+                seen += rows
+                seen_full += Counter(_row_key(r, collateral=True) for r in out.detail[start:end])
+    for start, end in sorted(drop, reverse=True):
+        del out.detail[start:end]
+    return settled
+
+
+_ROW_NO = schema.DETAIL_COLUMNS.index("row_no")
+_COLLATERAL = {i for i, c in enumerate(schema.DETAIL_COLUMNS) if c.startswith("col_")}
+
+
+def _row_key(row: tuple, collateral: bool = False) -> tuple:
+    """A row without its row number; without its collateral columns unless asked.
+
+    With collateral, a blank and a zero count as the same figure.
+    """
+    if collateral:
+        return tuple((v or 0) if i in _COLLATERAL else v for i, v in enumerate(row) if i != _ROW_NO)
+    return tuple(v for i, v in enumerate(row) if i != _ROW_NO and i not in _COLLATERAL)
 
 
 def _parse_sheet(out: Parsed, sheet_name: str, row_iter, strict: bool) -> None:

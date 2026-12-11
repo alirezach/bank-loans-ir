@@ -18,7 +18,7 @@ from .parse import Issue, Parsed, parse_workbook
 from .readers import NotExcel, sniff
 
 _LEADING_INT = re.compile(r"^\s*(\d{1,3})\b")
-PARSER_VERSION = "1"  # bump to invalidate cached parses
+PARSER_VERSION = "3"  # bump to invalidate cached parses
 
 
 def sha256_of(path: str) -> str:
