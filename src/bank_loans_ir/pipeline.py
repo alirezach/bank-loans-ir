@@ -111,6 +111,24 @@ def build(root: str = ".", db: bool = True, log=print) -> dict:
         json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
     log(f"export   dashboard {os.path.getsize(payload_path) / 1e6:.1f} MB, {len(ids):,} legal IDs  [{time.time() - t0:.0f}s]")
 
+    # The archive for the published site: the same payload, one file per Jalali year, plus an
+    # index the page reads first. dashboard.json above stays the built-in copy (last two quarters).
+    years = []
+    for year in sorted({p.split("-")[0] for p in periods}):
+        year_periods = [p for p in periods if p.startswith(year + "-") and per_period.get(p, 0) > 0]
+        if not year_periods:
+            continue
+        part = export.dashboard_payload(exp, entities, files, checks, issues, cov, banks, fx, year_periods,
+                                        quarters=cfg["datasets"]["large_current"].get("quarters", {}))
+        year_path = os.path.join(out_dir, f"dashboard_{year}.json")
+        with open(year_path, "w", encoding="utf-8") as fh:
+            json.dump(part, fh, ensure_ascii=False, separators=(",", ":"))
+        years.append(dict(year=year, periods=year_periods, rows=len(part["rows"]), bytes=os.path.getsize(year_path)))
+        del part
+    with open(os.path.join(out_dir, "dashboard_years.json"), "w", encoding="utf-8") as fh:
+        json.dump(dict(years=years), fh, ensure_ascii=False, separators=(",", ":"))
+    log("export   archive " + ", ".join(f"{y['year']} {y['bytes'] / 1e6:.1f} MB" for y in years) + f"  [{time.time() - t0:.0f}s]")
+
     trend = export.trend_payload(exp, cov, banks, fx)
     trend_path = os.path.join(out_dir, "trend.json")
     with open(trend_path, "w", encoding="utf-8") as fh:
@@ -123,7 +141,8 @@ def build(root: str = ".", db: bool = True, log=print) -> dict:
         review_form=review_counts, usd={r["period"]: [r["usd_rial"], r["rate_date"]] for r in fx_rows},
         totals={p["key"]: p["totals"] for p in payload["periods"]},
         trend=dict(periods=len(trend["periods"]), banks=len(trend["banks"]), bytes=os.path.getsize(trend_path)),
-        payload=dict(entities=len(payload["ents"]), rows=len(payload["rows"]), bytes=os.path.getsize(payload_path)))
+        payload=dict(entities=len(payload["ents"]), rows=len(payload["rows"]), bytes=os.path.getsize(payload_path)),
+        archive={y["year"]: dict(periods=y["periods"], rows=y["rows"], bytes=y["bytes"]) for y in years})
     with open(os.path.join(out_dir, "summary.json"), "w", encoding="utf-8") as fh:
         json.dump(summary, fh, ensure_ascii=False, indent=1)
 

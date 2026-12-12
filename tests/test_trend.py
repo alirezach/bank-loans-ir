@@ -16,6 +16,12 @@ def test_trend_agrees_with_the_rest_of_the_build():
             trend = json.load(fh)
         with open(os.path.join(out, "dashboard.json"), encoding="utf-8") as fh:
             dash = json.load(fh)
+        with open(os.path.join(out, "dashboard_years.json"), encoding="utf-8") as fh:
+            years = json.load(fh)["years"]
+        by_year = {}
+        for y in years:
+            with open(os.path.join(out, f"dashboard_{y['year']}.json"), encoding="utf-8") as fh:
+                by_year[y["year"]] = json.load(fh)
 
     assert [p["key"] for p in trend["periods"]] == ["1401-03", "1405-06"]
     assert {p["key"]: p["usd"] for p in trend["periods"]} == {"1401-03": 319450, "1405-06": 2340400}
@@ -42,3 +48,25 @@ def test_trend_agrees_with_the_rest_of_the_build():
     assert old[6] == old[4] == EXPECTED[OLD]["rows_by_kind"]["fac"]
     assert new[6] == 0 and new[4] == EXPECTED[NEW]["rows_by_kind"]["fac"]
     assert res["summary"]["trend"]["periods"] == 2
+
+
+def test_archive_has_one_payload_per_year():
+    with tempfile.TemporaryDirectory() as tmp:
+        _root(tmp)
+        res = build(tmp, db=False, log=lambda *_: None)
+        out = os.path.join(tmp, "data", "out")
+        with open(os.path.join(out, "dashboard_years.json"), encoding="utf-8") as fh:
+            years = json.load(fh)["years"]
+        assert [(y["year"], y["periods"]) for y in years] == [("1401", ["1401-03"]), ("1405", ["1405-06"])]
+        with open(os.path.join(out, "dashboard.json"), encoding="utf-8") as fh:
+            dash = json.load(fh)
+        for y in years:
+            with open(os.path.join(out, f"dashboard_{y['year']}.json"), encoding="utf-8") as fh:
+                part = json.load(fh)
+            assert [p["key"] for p in part["periods"]] == y["periods"] and len(part["rows"]) == y["rows"]
+            assert set(part) == set(dash)
+        # the latest year carries the same quarter totals as the built-in payload
+        with open(os.path.join(out, "dashboard_1405.json"), encoding="utf-8") as fh:
+            latest = json.load(fh)
+        assert {p["key"]: p["totals"] for p in latest["periods"]}["1405-06"] == {p["key"]: p["totals"] for p in dash["periods"]}["1405-06"]
+        assert set(res["summary"]["archive"]) == {"1401", "1405"}

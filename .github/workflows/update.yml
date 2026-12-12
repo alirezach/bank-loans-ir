@@ -1,5 +1,5 @@
-# Refresh the archive: read the lists on cbi.ir, download new bank files, rebuild, and commit
-# the manifest and the USD series.
+# Refresh the archive: read the lists on cbi.ir, download new bank files, rebuild, commit
+# the manifest and the USD series, and publish the dashboard data to GitHub Pages.
 #
 # Run it by hand: Actions > update > Run workflow. Start with limit 3 to see whether cbi.ir
 # answers GitHub's machines at all; the Crawl step stops within a minute if it does not.
@@ -95,6 +95,7 @@ jobs:
           git push origin "HEAD:$GITHUB_REF_NAME"
       # A crawl that stopped part way still leaves files worth building; the job stays red.
       - run: bank-loans-ir build --no-db
+        id: build
         if: always() && steps.crawl.outcome != 'skipped' && hashFiles('data/raw/**') != ''
         env:
           BANK_LOANS_IR_SALT: ${{ secrets.BANK_LOANS_IR_SALT }}
@@ -112,6 +113,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: bash .github/scripts/raw_files_release.sh push
+      # The published dashboard reads its data from gh-pages/data; refresh it from this build.
+      - name: Publish the dashboard data to GitHub Pages
+        if: always() && steps.build.outcome == 'success'
+        run: bash .github/scripts/publish_pages_data.sh
       - run: bank-loans-ir status
         if: always() && steps.crawl.outcome != 'skipped'
       - uses: actions/upload-artifact@v4
