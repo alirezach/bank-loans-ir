@@ -12,6 +12,10 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 from .textnorm import to_ascii_digits
 
 _NUM = re.compile(r"^-?\d+(\.\d+)?([eE][-+]?\d+)?$")
+# 2.377.000: dots as thousands separators. Two or more groups, so 1.860 (a decimal) never matches.
+_DOTTED = re.compile(r"^-?\d{1,3}(\.\d{3}){2,}$")
+# A database export that wrote its empty cells out as words.
+_NULL_WORDS = {"null", "none", "nan", "#n/a", "n/a"}
 EXACT_FLOAT_LIMIT = 2 ** 53  # integers above this are not exact in an Excel cell
 
 
@@ -27,9 +31,13 @@ def to_decimal(raw) -> tuple[Decimal | None, str | None]:
     s = to_ascii_digits(str(raw)).strip()
     if not s or s in {"-", "--", "ـ"}:
         return None, None
+    if s.lower() in _NULL_WORDS:
+        return None, "null_text"
     s = s.replace(",", "").replace("٬", "").replace("،", "").replace(" ", "")
     if s.startswith("(") and s.endswith(")"):
         s = "-" + s[1:-1]
+    if _DOTTED.match(s):
+        return Decimal(s.replace(".", "")), "dotted_thousands"
     if not _NUM.match(s):
         return None, "not_a_number"
     try:
@@ -39,7 +47,8 @@ def to_decimal(raw) -> tuple[Decimal | None, str | None]:
 
 
 def to_rial(raw) -> tuple[int | None, str | None]:
-    """Integer rials plus a note: 'fraction', 'beyond_exact_range' or 'not_a_number'."""
+    """Integer rials plus a note: 'fraction', 'beyond_exact_range', 'not_a_number',
+    'dotted_thousands' (read as an integer) or 'null_text' (read as empty)."""
     d, note = to_decimal(raw)
     if d is None:
         return None, note

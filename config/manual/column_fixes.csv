@@ -1,0 +1,2 @@
+page_id,kind,field,shift,reason
+35651,fac,currency,-1,"Mellat 1405-03: from the currency column on, every value sits one column left of its header and the last column is a row sum (raw file checked 1405-09-21)"

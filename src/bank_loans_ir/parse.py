@@ -13,6 +13,11 @@ from .textnorm import clean_text, tight_key, to_ascii_digits
 
 _TITLE_PERIOD = re.compile(r"پایان\s+(\S+?)\s*(?:ماه)?\s+(1[34]\d{2})")
 _TOTAL_KEYS = {"جمع", "جمعکل", "مجموع"}
+# Headers only a related-parties workbook has. Such a file listed as another dataset is set
+# aside as the wrong dataset, not counted as a broken file.
+_RELATED_PARTY_HEADERS = {tight_key(h) for h in ("نام شخص مرتبط", "نوع ارتباط")}
+# Amounts the totals are built from. Text in any other numeric cell is a warning, not an error.
+_CORE_MONEY = {"net", "principal", "gross", "bal_current", "bal_npl", "net_fac", "net_com", "total"}
 HEADER_SEARCH_ROWS = 12
 MAX_EXAMPLES = 5
 
@@ -46,6 +51,7 @@ class Parsed:
     issues: list[Issue] = field(default_factory=list)
     title_period: str | None = None
     ok: bool = True
+    wrong_dataset: bool = False
 
 
 class _Notes:
@@ -70,6 +76,7 @@ class _Notes:
 
 _SEVERITY = {
     "fraction": "info", "beyond_exact_range": "warn", "not_a_number": "error",
+    "not_a_number_minor": "warn", "dotted_thousands": "info", "null_text": "info",
     "total_or_orphan_row": "warn", "samat_was_numeric": "warn", "negative_amount": "warn",
 }
 
@@ -114,7 +121,10 @@ def _title_period(title: str) -> str | None:
     return None
 
 
-def parse_workbook(path: str, strict: bool = True) -> Parsed:
+def parse_workbook(path: str, strict: bool = True, column_fixes=()) -> Parsed:
+    """column_fixes: (kind, field, shift) decided by a person for this one file: from the column of
+    `field` onwards, values sit `shift` columns away from their header (see config/manual/column_fixes.csv).
+    """
     out = Parsed()
     spans: list[tuple] = []  # (sheet, kind, first row, one past the last row) in out.detail
     try:
@@ -122,7 +132,7 @@ def parse_workbook(path: str, strict: bool = True) -> Parsed:
         for sheet_name, row_iter in sheets:
             name = clean_text(sheet_name)
             start = len(out.detail)
-            _parse_sheet(out, name, row_iter, strict)
+            _parse_sheet(out, name, row_iter, strict, column_fixes)
             if len(out.detail) > start:
                 spans.append((name, out.detail[start][0], start, len(out.detail)))
     except NotExcel as exc:
@@ -204,7 +214,7 @@ def _row_key(row: tuple, collateral: bool = False) -> tuple:
     return tuple(v for i, v in enumerate(row) if i != _ROW_NO and i not in _COLLATERAL)
 
 
-def _parse_sheet(out: Parsed, sheet_name: str, row_iter, strict: bool) -> None:
+def _parse_sheet(out: Parsed, sheet_name: str, row_iter, strict: bool, column_fixes=()) -> None:
     head, n_rows = [], 0
     for row in row_iter:
         head.append(row)
@@ -226,8 +236,25 @@ def _parse_sheet(out: Parsed, sheet_name: str, row_iter, strict: bool) -> None:
         out.title_period = out.title_period or period
 
     mapping, unknown = schema.map_headers(kind, head[header_idx])
+    for fix_kind, fix_field, shift in column_fixes:
+        if fix_kind != kind:
+            continue
+        start = next((i for i, f in mapping.items() if f == fix_field), None)
+        if start is None:
+            out.issues.append(Issue("column_fix_not_applied", "error", sheet_name, detail=f"no column {fix_field}"))
+            continue
+        mapping = {(i + shift if i >= start else i): f for i, f in mapping.items()}
+        out.issues.append(Issue("column_fix_applied", "info", sheet_name,
+                                detail=f"from {fix_field} on, values read {shift:+d} column(s) from their header"))
     info.fields = sorted(mapping.values())
     info.version = schema.schema_version(kind, set(mapping.values()))
+    if unknown and {tight_key(h) for h in unknown} & _RELATED_PARTY_HEADERS:
+        out.ok = False
+        out.wrong_dataset = True
+        out.issues.append(Issue("wrong_dataset", "warn", sheet_name, len(unknown),
+                                "a related-parties sheet: " + " | ".join(unknown)))
+        info.n_rows += sum(1 for _ in row_iter)
+        return
     if unknown:
         out.issues.append(Issue("unknown_header", "error" if strict else "warn", sheet_name,
                                 len(unknown), " | ".join(unknown)))
@@ -260,6 +287,8 @@ def _money(cells, fld, notes, row_no):
     if fld not in cells:
         return None
     value, note = to_rial(cells[fld])
+    if note == "not_a_number" and fld not in _CORE_MONEY:
+        note = "not_a_number_minor"
     if note:
         notes.add(note, fld, row_no, cells[fld])
     if value is not None and value < 0:
@@ -271,6 +300,8 @@ def _float(cells, fld, notes, row_no):
     if fld not in cells:
         return None
     value, note = to_float(cells[fld])
+    if note == "not_a_number":
+        note = "not_a_number_minor"
     if note:
         notes.add(note, fld, row_no, cells[fld])
     return value

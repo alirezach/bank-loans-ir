@@ -67,6 +67,11 @@ def plan_files(manifest: list[dict], banks: Banks, root: str = ".") -> tuple[lis
     not_fetched  listed on the site, but the file is not on this machine (yet)
     no_file      the list entry does not lead to a file
     failed       downloaded, but not a readable workbook
+    wrong_dataset  readable, but a file of another dataset (set after parsing)
+
+    The same bytes for two banks of one quarter are kept for both: it is how two banks with
+    nothing to report send the same empty form. Whether such a file holds amounts is checked
+    after parsing (shared_file_has_amounts).
     """
     files, issues = [], []
     for row in manifest:
@@ -125,6 +130,12 @@ def plan_files(manifest: list[dict], banks: Banks, root: str = ".") -> tuple[lis
         owners = [rows_[0] for rows_ in same_slot.values()]
         if len(owners) < 2:
             continue
+        if len({(r["dataset"], r["period"]) for r in owners}) == 1:
+            for r in owners:
+                others = ", ".join(o["file_id"] for o in owners if o is not r)
+                issues.append(_issue(r["file_id"], "same_file_for_two_banks", "info",
+                                     f"identical to {others} (another bank, same quarter)"))
+            continue
 
         def score(r):
             others = sum(1 for o in by_slot[slot(r)] if o["sha256"] != sha)
@@ -155,14 +166,29 @@ def _age(r):
     return (r.get("published") or "", int(r["page_id"]))
 
 
-def _parse_cached(path: str, sha: str, cache_dir: str | None, stamp: str | None = None) -> Parsed:
+def load_manual(root: str, name: str) -> dict:
+    """config/manual/<name>: per-file decisions, keyed by page_id."""
+    path = os.path.join(root, "config", "manual", name)
+    out: dict = defaultdict(list)
+    if os.path.exists(path):
+        with open(path, encoding="utf-8-sig") as fh:
+            for row in csv.DictReader(fh):
+                if (row.get("page_id") or "").strip():
+                    out[row["page_id"].strip()].append(row)
+    return out
+
+
+def _parse_cached(path: str, sha: str, cache_dir: str | None, stamp: str | None = None,
+                  column_fixes=()) -> Parsed:
+    fixes = tuple(column_fixes)
+    tag = ("." + hashlib.sha1(repr(fixes).encode()).hexdigest()[:8]) if fixes else ""
     if cache_dir:
         os.makedirs(cache_dir, exist_ok=True)
-        cached = os.path.join(cache_dir, f"{sha}.{stamp or parser_stamp()}.pkl")
+        cached = os.path.join(cache_dir, f"{sha}{tag}.{stamp or parser_stamp()}.pkl")
         if os.path.exists(cached):
             with open(cached, "rb") as fh:
                 return pickle.load(fh)
-    parsed = parse_workbook(path)
+    parsed = parse_workbook(path, column_fixes=fixes)
     if cache_dir:
         with open(cached, "wb") as fh:
             pickle.dump(parsed, fh)
@@ -185,11 +211,15 @@ def ingest(manifest_paths: list[str], banks: Banks, cache_dir: str | None = None
     detail, ents, sums, sheets = [], [], [], []
     stamp = parser_stamp()
     _drop_stale_parses(cache_dir, stamp)
+    column_fixes = load_manual(root, "column_fixes.csv")
+    period_decisions = load_manual(root, "period_decisions.csv")
+    shared: dict = defaultdict(list)
     for rec in files:
         rec.update(title_period="", n_fac=0, n_com=0, n_ent=0, n_sum=0, versions="")
         if rec["status"] != "active":
             continue
-        parsed = _parse_cached(os.path.join(root, rec["local_path"]), rec["sha256"], cache_dir, stamp)
+        fixes = [(r["kind"], r["field"], int(r["shift"])) for r in column_fixes.get(rec["page_id"], [])]
+        parsed = _parse_cached(os.path.join(root, rec["local_path"]), rec["sha256"], cache_dir, stamp, fixes)
         fid = rec["file_id"]
         for i in parsed.issues:
             issues.append(_issue(fid, i.rule, i.severity, i.detail, i.sheet, i.count))
@@ -199,12 +229,20 @@ def ingest(manifest_paths: list[str], banks: Banks, cache_dir: str | None = None
         rec["versions"] = "|".join(sorted({f"{s.kind}:{s.version}" for s in parsed.sheets if s.kind}))
         rec["title_period"] = parsed.title_period or ""
         if not parsed.ok:
-            rec["status"] = "failed"
+            rec["status"] = "wrong_dataset" if parsed.wrong_dataset else "failed"
             continue
+        decided = {r["says"]: r for r in period_decisions.get(rec["page_id"], [])}
         for hint, rule in ((rec["title_period"], "period_differs_from_title"),
                            (rec["fname_period"], "period_differs_from_filename")):
             if hint and hint != rec["period"]:
-                issues.append(_issue(fid, rule, "error", f"listed under {rec['period']}, file says {hint}"))
+                d = decided.get(hint)
+                if d and d.get("decision") == "keep_listed":
+                    issues.append(_issue(fid, rule, "info", f"listed under {rec['period']}, file says {hint}; "
+                                         f"decided: keep {rec['period']} ({d.get('reason', '')})"))
+                else:
+                    issues.append(_issue(fid, rule, "error", f"listed under {rec['period']}, file says {hint}"))
+        amounts = any(any(v for v in r[11:15] if isinstance(v, int)) for r in parsed.detail)
+        shared[rec["sha256"]].append((fid, amounts))
         key = (fid, rec["dataset"], rec["bank_id"], rec["period"])
         detail.extend(key + row for row in parsed.detail)
         ents.extend(key + row for row in parsed.entities)
@@ -214,6 +252,11 @@ def ingest(manifest_paths: list[str], banks: Banks, cache_dir: str | None = None
         rec["n_ent"], rec["n_sum"] = len(parsed.entities), len(parsed.summary)
         log(f"  parsed {fid} bank={rec['bank_id']} fac={rec['n_fac']} com={rec['n_com']} ent={rec['n_ent']}")
 
+    for sha, owners in shared.items():
+        if len(owners) > 1 and any(a for _, a in owners):
+            for fid, _ in owners:
+                issues.append(_issue(fid, "shared_file_has_amounts", "error",
+                                     "the same file with amounts is counted for " + ", ".join(f for f, _ in owners)))
     head = ["file_id", "dataset", "bank_id", "period"]
     exp = _frame(detail, head + schema.DETAIL_COLUMNS)
     ent = _frame(ents, head + schema.ENT_COLUMNS)

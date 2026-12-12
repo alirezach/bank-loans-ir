@@ -9,6 +9,10 @@ from . import schema
 from .jalali import parse_jdate, period_end
 
 RATE_MAX, TERM_MAX_MONTHS = 60, 480
+# Net facilities against current plus non-current balances, per file. Outside this band the bank's
+# net is not the same quantity as its balances (accrued profit, a column in the wrong place, an
+# empty balance column), and a total built from net should say so.
+NET_BALANCE_BAND = (0.8, 1.25)
 
 
 def _issue(file_id, rule, severity, detail="", sheet="", count=1):
@@ -156,6 +160,15 @@ def validate(exp: pd.DataFrame, sums: pd.DataFrame, files: pd.DataFrame) -> tupl
             if hits:
                 sample = ", ".join(str(v) for v in frame.loc[mask, col].dropna().drop_duplicates().head(5))
                 issues.append(_issue(fid, rule, severity, sample, count=hits))
+        net = fac["net"].dropna()
+        bal = (fac["bal_current"].fillna(0) + fac["bal_npl"].fillna(0))[fac["net"].notna()]
+        if len(net) and int(bal.sum()) > 0:
+            ratio = int(net.sum()) / int(bal.sum())
+            lo, hi = NET_BALANCE_BAND
+            if not lo <= ratio <= hi:
+                issues.append(_issue(fid, "net_balance_gap", "warn",
+                                     f"net {int(net.sum())} vs balances {int(bal.sum())}: {ratio:.2f}x",
+                                     schema.FAC, len(net)))
         for kind, sub in part.groupby("kind"):
             codes = sub["samat_code"].dropna()
             dup = int(codes.duplicated().sum())
@@ -167,14 +180,15 @@ def validate(exp: pd.DataFrame, sums: pd.DataFrame, files: pd.DataFrame) -> tupl
 
 
 def coverage(files: pd.DataFrame) -> pd.DataFrame:
-    """One row per bank and quarter: present, not_fetched, no_file, failed or absent.
+    """One row per bank and quarter: present, not_fetched, no_file, failed, wrong_dataset or absent.
 
     'absent' means the bank was not on that quarter's list at all, which is how a
     closed or merged bank shows up: present until its last quarter, absent after.
     """
     as_status = {"active": "present", "superseded": "present", "duplicate": "present", "failed": "failed",
-                 "not_fetched": "not_fetched", "no_file": "no_file", "misfiled": "no_file"}
-    rank = ["present", "failed", "not_fetched", "no_file"]
+                 "wrong_dataset": "wrong_dataset", "not_fetched": "not_fetched", "no_file": "no_file",
+                 "misfiled": "no_file"}
+    rank = ["present", "failed", "wrong_dataset", "not_fetched", "no_file"]
     rows = []
     for dataset, part in files.groupby("dataset"):
         banks = sorted(part["bank_id"].dropna().unique(), key=int)

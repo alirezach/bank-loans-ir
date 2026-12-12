@@ -54,6 +54,15 @@ ISSUE_FA = {
     "group_id_fails_checksum": "شناسهٔ ذینفع واحد با رقم کنترل نمی‌خواند",
     "customer_id_fails_checksum": "شناسهٔ مشتری با رقم کنترل نمی‌خواند",
     "repeated_samat_code": "کد سمات تکراری در یک فایل",
+    "not_a_number_minor": "متن در ستون عددی غیرمبلغی (وثیقه، نرخ، مدت)؛ خالی ماند",
+    "dotted_thousands": "عدد با نقطهٔ هزارگان به عدد صحیح خوانده شد",
+    "null_text": "واژهٔ NULL در سلول؛ خالی حساب شد",
+    "wrong_dataset": "فایل دیتاست دیگری (اشخاص مرتبط) زیر این دیتاست آمده",
+    "same_file_for_two_banks": "یک فایل برای دو بانک در یک فصل (معمولاً فرم خالی)",
+    "shared_file_has_amounts": "فایل مشترک دو بانک مبلغ دارد",
+    "column_fix_applied": "نقشهٔ ستون دستی اعمال شد",
+    "column_fix_not_applied": "نقشهٔ ستون دستی اعمال نشد",
+    "net_balance_gap": "خالص تسهیلات با ماندهٔ جاری و غیرجاری بیش از ۲۵ درصد فاصله دارد",
     "samat_was_numeric": "کد یا شناسه به‌شکل عدد ذخیره شده",
     "revised_file": "فایل اصلاحی جایگزین شد",
     "duplicate_listing": "فایل تکراری در فهرست",
@@ -191,7 +200,7 @@ def dashboard_payload(exp, entities, files, checks, issues, cov, banks, fx, peri
     cov = cov[cov["dataset"] == dataset]
     cov_periods = sorted(cov["period"].unique())
     cov_banks = sorted(cov["bank_id"].unique(), key=int)
-    code = {"present": "p", "not_fetched": "n", "no_file": "x", "failed": "f", "absent": "-"}
+    code = {"present": "p", "not_fetched": "n", "no_file": "x", "wrong_dataset": "x", "failed": "f", "absent": "-"}
     cell = {(r.period, r.bank_id): code[r.status] for r in cov.itertuples()}
     listed = files[files["dataset"] == dataset].groupby("period")["status"].agg(
         lambda s: [int((s == "active").sum()), int(len(s))])
