@@ -221,6 +221,42 @@ def dashboard_payload(exp, entities, files, checks, issues, cov, banks, fx, peri
     )
 
 
+def trend_payload(exp, cov, banks, fx, dataset: str = "large_current") -> dict:
+    """Every quarter of the archive per bank: what the trend view of the dashboard reads.
+
+    A cell is [facilities, commitments, non-performing, principal balance, facilities rows,
+    groups, facilities rows whose amount was derived from balances]. Amounts are rials, as
+    strings, so nothing is rounded on the way to the browser.
+    """
+    exp = split_measures(exp[exp["dataset"] == dataset])
+    fac = exp["kind"] == schema.FAC
+    exp = exp.assign(_fac_row=fac.astype("int64"),
+                     _derived=(fac & exp["net_is_derived"].fillna(False).astype(bool)).astype("int64"))
+    g = exp.groupby(["period", "bank_id"], sort=True).agg(
+        f=("_fac", "sum"), c=("_com", "sum"), n=("_npl", "sum"), b=("_bal", "sum"),
+        rows=("_fac_row", "sum"), groups=("group_id", "nunique"), derived=("_derived", "sum"))
+    cells: dict[str, dict] = defaultdict(dict)
+    for (period, bank), r in zip(g.index, g.itertuples(index=False)):
+        cells[period][bank] = [str(int(r.f)), str(int(r.c)), str(int(r.n)), str(int(r.b)),
+                               int(r.rows), int(r.groups), int(r.derived)]
+    periods = sorted(cells)
+    cov = cov[cov["dataset"] == dataset]
+    status = {(r.period, r.bank_id): r.status for r in cov.itertuples()}
+    bank_ids = sorted({b for p in periods for b in cells[p]}
+                      | {b for (p, b), s in status.items() if p in cells and s != "absent"}, key=int)
+    fx_of = {r.period: r for r in fx.itertuples()}
+    per = exp.groupby("period").agg(groups=("group_id", "nunique"), custs=("customer_id", "nunique"))
+    return dict(
+        meta=dict(dataset=dataset, generated=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
+                  cell=["fac", "com", "npl", "bal", "fac_rows", "groups", "fac_rows_net_derived"]),
+        periods=[dict(key=p, groups=int(per.loc[p, "groups"]), custs=int(per.loc[p, "custs"]),
+                      usd=int(fx_of[p].usd_rial), usd_date=fx_of[p].rate_date) for p in periods],
+        banks=[[b, banks.name(b), banks.rows.get(b, {}).get("category", "")] for b in bank_ids],
+        cov={p: {b: status.get((p, b), "") for b in bank_ids} for p in periods},
+        cells={p: cells[p] for p in periods},
+    )
+
+
 def id_list(entities: pd.DataFrame, exp: pd.DataFrame, period: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     """(every legal ID with what we know about it, the same list ordered for scraping)."""
     e = split_measures(exp[exp["period"] == period])

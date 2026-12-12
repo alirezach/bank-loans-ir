@@ -111,12 +111,18 @@ def build(root: str = ".", db: bool = True, log=print) -> dict:
         json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
     log(f"export   dashboard {os.path.getsize(payload_path) / 1e6:.1f} MB, {len(ids):,} legal IDs  [{time.time() - t0:.0f}s]")
 
+    trend = export.trend_payload(exp, cov, banks, fx)
+    trend_path = os.path.join(out_dir, "trend.json")
+    with open(trend_path, "w", encoding="utf-8") as fh:
+        json.dump(trend, fh, ensure_ascii=False, separators=(",", ":"))
+
     summary = dict(
         periods=periods, dashboard_periods=dash_periods, files_active=int((files["status"] == "active").sum()),
         rows=int(len(exp)), entities={k: int(v) for k, v in entities["kind"].value_counts().items()},
         legal_ids=int(len(ids)), queue={str(k): int(v) for k, v in queue["priority"].value_counts().sort_index().items()},
         review_form=review_counts, usd={r["period"]: [r["usd_rial"], r["rate_date"]] for r in fx_rows},
         totals={p["key"]: p["totals"] for p in payload["periods"]},
+        trend=dict(periods=len(trend["periods"]), banks=len(trend["banks"]), bytes=os.path.getsize(trend_path)),
         payload=dict(entities=len(payload["ents"]), rows=len(payload["rows"]), bytes=os.path.getsize(payload_path)))
     with open(os.path.join(out_dir, "summary.json"), "w", encoding="utf-8") as fh:
         json.dump(summary, fh, ensure_ascii=False, indent=1)
